@@ -4,8 +4,14 @@
   "description": "CLI context router for AI agents — sip from the firehose",
   "license": "MIT",
   "bin": {
-    "sip": "./src/index.ts"
+    "sip": "./bin/sip.js"
   },
+  "files": [
+    "src/",
+    "bin/",
+    "package.json",
+    "tsconfig.json"
+  ],
   "scripts": {
     "dev": "bun --watch src/index.ts",
     "start": "bun src/index.ts",

@@ -1,5 +1,6 @@
 node_modules/
 dist/
+dist/sip-*
 *.js.map
 .env
 .env.*

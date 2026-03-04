@@ -1,0 +1,139 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+      - run: bun install --frozen-lockfile
+      - run: bun run typecheck
+      - run: bun run lint
+      - run: bun test
+
+  build:
+    needs: test
+    runs-on: ubuntu-latest
+    outputs:
+      sha_darwin_arm64: ${{ steps.sha.outputs.darwin_arm64 }}
+      sha_darwin_x64: ${{ steps.sha.outputs.darwin_x64 }}
+      sha_linux_arm64: ${{ steps.sha.outputs.linux_arm64 }}
+      sha_linux_x64: ${{ steps.sha.outputs.linux_x64 }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+      - run: bun install --frozen-lockfile
+
+      - name: Compile binaries
+        run: |
+          mkdir -p dist
+          bun build --compile src/index.ts --target bun-darwin-arm64 --outfile dist/sip-darwin-arm64
+          bun build --compile src/index.ts --target bun-darwin-x64   --outfile dist/sip-darwin-x64
+          bun build --compile src/index.ts --target bun-linux-arm64  --outfile dist/sip-linux-arm64
+          bun build --compile src/index.ts --target bun-linux-x64    --outfile dist/sip-linux-x64
+
+      - name: SHA256 binaries
+        id: sha
+        run: |
+          echo "darwin_arm64=$(sha256sum dist/sip-darwin-arm64 | awk '{print $1}')" >> "$GITHUB_OUTPUT"
+          echo "darwin_x64=$(sha256sum dist/sip-darwin-x64   | awk '{print $1}')" >> "$GITHUB_OUTPUT"
+          echo "linux_arm64=$(sha256sum dist/sip-linux-arm64  | awk '{print $1}')" >> "$GITHUB_OUTPUT"
+          echo "linux_x64=$(sha256sum dist/sip-linux-x64    | awk '{print $1}')" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: binaries
+          path: dist/
+
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: binaries
+          path: dist/
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*
+          generate_release_notes: true
+
+  update-homebrew:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout homebrew tap
+        uses: actions/checkout@v4
+        with:
+          repository: vyshnavsdeepak/homebrew-sipctl
+          token: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+          path: homebrew-sipctl
+
+      - name: Render formula from template
+        env:
+          VERSION: ${{ github.ref_name }}
+          SHA_DARWIN_ARM64: ${{ needs.build.outputs.sha_darwin_arm64 }}
+          SHA_DARWIN_X64: ${{ needs.build.outputs.sha_darwin_x64 }}
+          SHA_LINUX_ARM64: ${{ needs.build.outputs.sha_linux_arm64 }}
+          SHA_LINUX_X64: ${{ needs.build.outputs.sha_linux_x64 }}
+        run: |
+          python3 - <<'EOF'
+          import os, re, pathlib
+
+          version    = os.environ["VERSION"].lstrip("v")
+          tag        = os.environ["VERSION"]
+          base_url   = f"https://github.com/vyshnavsdeepak/sipctl/releases/download/{tag}"
+
+          subs = {
+            "{{VERSION}}":         version,
+            "{{TAG}}":             tag,
+            "{{BASE_URL}}":        base_url,
+            "{{SHA_DARWIN_ARM64}}": os.environ["SHA_DARWIN_ARM64"],
+            "{{SHA_DARWIN_X64}}":   os.environ["SHA_DARWIN_X64"],
+            "{{SHA_LINUX_ARM64}}":  os.environ["SHA_LINUX_ARM64"],
+            "{{SHA_LINUX_X64}}":    os.environ["SHA_LINUX_X64"],
+          }
+
+          tmpl = pathlib.Path("homebrew-sipctl/Formula/sipctl.rb.tmpl").read_text()
+          for k, v in subs.items():
+            tmpl = tmpl.replace(k, v)
+
+          pathlib.Path("homebrew-sipctl/Formula/sipctl.rb").write_text(tmpl)
+          print("Formula rendered.")
+          EOF
+
+      - name: Commit and push formula
+        run: |
+          cd homebrew-sipctl
+          git config user.name  "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add Formula/sipctl.rb
+          git diff --cached --quiet && echo "No changes" && exit 0
+          git commit -m "formula: update to ${{ github.ref_name }}"
+          git push
+
+  publish-npm:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          registry-url: "https://registry.npmjs.org"
+      - name: Set version from tag
+        run: npm version "${GITHUB_REF_NAME}" --no-git-tag-version
+      - run: npm publish --access public
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
